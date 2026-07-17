@@ -101,3 +101,68 @@ def test_health_and_capabilities_report_same_flowkit_version(monkeypatch):
     ).json()
 
     assert health["version"] == capabilities["flowkit_version"]
+
+
+def test_authenticated_image_generation_returns_one_normalized_asset(monkeypatch):
+    import agent.api.waraba as waraba_api
+
+    media_id = "550e8400-e29b-41d4-a716-446655440000"
+
+    class ConnectedClient:
+        connected = True
+
+        def __init__(self):
+            self.calls = []
+
+        async def generate_images(self, **kwargs):
+            self.calls.append(kwargs)
+            return {
+                "data": {
+                    "media": [
+                        {
+                            "name": media_id,
+                            "image": {
+                                "generatedImage": {
+                                    "mediaId": media_id,
+                                    "fifeUrl": f"https://images.example/{media_id}.png",
+                                }
+                            },
+                        }
+                    ]
+                }
+            }
+
+    flow_client = ConnectedClient()
+    monkeypatch.setenv("WARABA_LOCAL_API_KEY", "test-waraba-secret")
+    monkeypatch.setattr(waraba_api, "get_flow_client", lambda: flow_client)
+
+    response = client.post(
+        "/api/waraba/v1/images/generate",
+        headers={"X-Waraba-Key": "test-waraba-secret"},
+        json={
+            "trial_id": "TRI-0001-01",
+            "project_id": "flow-project-123",
+            "prompt": "Create exactly one character portrait.",
+            "orientation": "PORTRAIT",
+            "output_count": 1,
+            "paygate_tier": "PAYGATE_TIER_ONE",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "contract_version": "waraba-flowkit/v1",
+        "trial_id": "TRI-0001-01",
+        "provider": "google-flow-via-flowkit",
+        "model": "GEM_PIX_2",
+        "media_id": media_id,
+        "download_url": f"https://images.example/{media_id}.png",
+    }
+    assert flow_client.calls == [
+        {
+            "prompt": "Create exactly one character portrait.",
+            "project_id": "flow-project-123",
+            "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT",
+            "user_paygate_tier": "PAYGATE_TIER_ONE",
+        }
+    ]

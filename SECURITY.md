@@ -49,6 +49,8 @@ The Waraba adapter must reject the provider if:
 - any required capability is absent;
 - the response contains unknown incompatible semantics.
 
+`POST /api/waraba/v1/images/generate` accepts one governed prompt, one Trial ID, one Flow project ID and `output_count: 1`. It normalizes Flow's response to a stable media UUID and ephemeral HTTPS download URL. Multiple outputs are rejected by the request model.
+
 ### Extension callback
 
 The Python agent generates an ephemeral callback secret and sends it to the connected extension over the loopback WebSocket. Every HTTP callback must return that value in `X-Callback-Secret`. Missing and invalid secrets are rejected before the payload is processed.
