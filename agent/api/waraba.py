@@ -1,5 +1,10 @@
 """Stable, authenticated interface exposed to the Waraba runtime."""
 
+import base64
+import mimetypes
+from pathlib import Path
+from uuid import UUID
+
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -11,7 +16,7 @@ from agent.config import (
     MAX_CONCURRENT_REQUESTS,
     WARABA_CONTRACT_VERSION,
 )
-from agent.security import require_waraba_key
+from agent.security import require_waraba_key, validate_upload_path
 from agent.services.flow_client import get_flow_client
 from agent.worker._parsing import _extract_media_id, _extract_output_url, _is_error
 
@@ -32,6 +37,12 @@ class WarabaImageGenerationRequest(BaseModel):
     paygate_tier: Literal["PAYGATE_TIER_ONE", "PAYGATE_TIER_TWO"] = (
         "PAYGATE_TIER_ONE"
     )
+    reference_media_ids: list[str] = Field(default_factory=list, max_length=1)
+
+
+class WarabaReferenceUploadRequest(BaseModel):
+    project_id: str = Field(min_length=1)
+    file_path: str = Field(min_length=1)
 
 
 @router.get("/capabilities")
@@ -45,6 +56,7 @@ async def capabilities():
         "extension_connected": client.connected,
         "features": {
             "generate_image": True,
+            "generate_image_with_reference": True,
             "queued_character_image": True,
             "upload_image": True,
             "get_media": True,
@@ -81,12 +93,20 @@ async def generate_image(body: WarabaImageGenerationRequest):
         if body.orientation == "PORTRAIT"
         else "IMAGE_ASPECT_RATIO_LANDSCAPE"
     )
-    result = await client.generate_images(
-        prompt=body.prompt,
-        project_id=body.project_id,
-        aspect_ratio=aspect_ratio,
-        user_paygate_tier=body.paygate_tier,
-    )
+    for media_id in body.reference_media_ids:
+        try:
+            UUID(media_id)
+        except ValueError as error:
+            raise HTTPException(422, "reference_media_ids must contain UUIDs") from error
+    generation_args = {
+        "prompt": body.prompt,
+        "project_id": body.project_id,
+        "aspect_ratio": aspect_ratio,
+        "user_paygate_tier": body.paygate_tier,
+    }
+    if body.reference_media_ids:
+        generation_args["character_media_ids"] = body.reference_media_ids
+    result = await client.generate_images(**generation_args)
     if _is_error(result):
         raise HTTPException(
             502,
@@ -114,4 +134,57 @@ async def generate_image(body: WarabaImageGenerationRequest):
         "model": IMAGE_MODELS["NANO_BANANA_PRO"],
         "media_id": media_id,
         "download_url": download_url,
+    }
+
+
+@router.post("/images/upload-reference")
+async def upload_reference(body: WarabaReferenceUploadRequest):
+    """Upload one allow-listed local image and normalize its stable UUID."""
+    upload_path = validate_upload_path(body.file_path)
+    client = get_flow_client()
+    if not client.connected:
+        raise HTTPException(
+            503,
+            {
+                "code": "PROVIDER_UNAVAILABLE",
+                "message": "FlowKit extension is not connected",
+                "retryable": True,
+            },
+        )
+    try:
+        image_bytes = upload_path.read_bytes()
+    except OSError as error:
+        raise HTTPException(400, "Unable to read reference image") from error
+    mime_type = mimetypes.guess_type(upload_path.name)[0] or "image/png"
+    result = await client.upload_image(
+        base64.b64encode(image_bytes).decode("ascii"),
+        mime_type=mime_type,
+        project_id=body.project_id,
+        file_name=Path(upload_path).name,
+    )
+    if _is_error(result):
+        raise HTTPException(
+            502,
+            {
+                "code": "REFERENCE_UPLOAD_FAILED",
+                "message": str(result.get("error") or result.get("data", "Flow failed")),
+                "retryable": False,
+            },
+        )
+    media_id = result.get("_mediaId") or _extract_media_id(result, "GENERATE_IMAGE")
+    try:
+        UUID(str(media_id))
+    except ValueError as error:
+        raise HTTPException(
+            502,
+            {
+                "code": "CONTRACT_DRIFT",
+                "message": "Flow returned no stable reference media UUID",
+                "retryable": False,
+            },
+        ) from error
+    return {
+        "contract_version": WARABA_CONTRACT_VERSION,
+        "provider": "google-flow-via-flowkit",
+        "media_id": str(media_id),
     }

@@ -1,5 +1,8 @@
 """Security contract for the Waraba-facing HTTP seam."""
 
+import tempfile
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from agent.main import app
@@ -59,11 +62,12 @@ def test_authenticated_capabilities_are_stable_and_machine_readable(monkeypatch)
     assert response.status_code == 200
     assert response.json() == {
         "contract_version": "waraba-flowkit/v1",
-        "flowkit_version": "1.1.0-waraba.1",
+        "flowkit_version": "1.2.0-waraba.1",
         "provider": "google-flow-via-flowkit",
         "extension_connected": True,
         "features": {
             "generate_image": True,
+            "generate_image_with_reference": True,
             "queued_character_image": True,
             "upload_image": True,
             "get_media": True,
@@ -166,3 +170,88 @@ def test_authenticated_image_generation_returns_one_normalized_asset(monkeypatch
             "user_paygate_tier": "PAYGATE_TIER_ONE",
         }
     ]
+
+
+def test_authenticated_reference_generation_forwards_one_uuid(monkeypatch):
+    import agent.api.waraba as waraba_api
+
+    output_media_id = "550e8400-e29b-41d4-a716-446655440000"
+    reference_media_id = "49c2d810-88cb-467c-b2a6-385c48fd6507"
+
+    class ConnectedClient:
+        connected = True
+
+        def __init__(self):
+            self.calls = []
+
+        async def generate_images(self, **kwargs):
+            self.calls.append(kwargs)
+            return {
+                "data": {
+                    "media": [
+                        {
+                            "name": output_media_id,
+                            "image": {
+                                "generatedImage": {
+                                    "mediaId": output_media_id,
+                                    "fifeUrl": f"https://images.example/{output_media_id}.png",
+                                }
+                            },
+                        }
+                    ]
+                }
+            }
+
+    flow_client = ConnectedClient()
+    monkeypatch.setenv("WARABA_LOCAL_API_KEY", "test-waraba-secret")
+    monkeypatch.setattr(waraba_api, "get_flow_client", lambda: flow_client)
+
+    response = client.post(
+        "/api/waraba/v1/images/generate",
+        headers={"X-Waraba-Key": "test-waraba-secret"},
+        json={
+            "trial_id": "TRI-0002-01",
+            "project_id": "flow-project-123",
+            "prompt": "Refine the approved direction.",
+            "orientation": "PORTRAIT",
+            "output_count": 1,
+            "paygate_tier": "PAYGATE_TIER_ONE",
+            "reference_media_ids": [reference_media_id],
+        },
+    )
+
+    assert response.status_code == 200
+    assert flow_client.calls[0]["character_media_ids"] == [reference_media_id]
+
+
+def test_authenticated_reference_upload_returns_normalized_uuid(monkeypatch):
+    import agent.api.waraba as waraba_api
+
+    reference_media_id = "49c2d810-88cb-467c-b2a6-385c48fd6507"
+
+    class ConnectedClient:
+        connected = True
+
+        async def upload_image(self, image_b64, **kwargs):
+            assert image_b64
+            return {"_mediaId": reference_media_id, "data": {"ok": True}}
+
+    with tempfile.TemporaryDirectory() as directory:
+        image_path = Path(directory) / "reference.jpg"
+        image_path.write_bytes(b"\xff\xd8\xfftest")
+        monkeypatch.setenv("WARABA_LOCAL_API_KEY", "test-waraba-secret")
+        monkeypatch.setenv("FLOWKIT_UPLOAD_ROOTS", directory)
+        monkeypatch.setattr(waraba_api, "get_flow_client", lambda: ConnectedClient())
+
+        response = client.post(
+            "/api/waraba/v1/images/upload-reference",
+            headers={"X-Waraba-Key": "test-waraba-secret"},
+            json={
+                "project_id": "flow-project-123",
+                "file_path": str(image_path),
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["media_id"] == reference_media_id
+    assert response.json()["contract_version"] == "waraba-flowkit/v1"

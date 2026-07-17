@@ -7,7 +7,7 @@ This fork treats FlowKit as a replaceable local generation provider. The Waraba 
 - Upstream: `crisng95/flowkit`
 - Initial upstream commit: `387a4a08cf459494484e46b59fa0f37edd652d00`
 - Waraba interface: `waraba-flowkit/v1`
-- Fork version: `1.1.0-waraba.1`
+- Fork version: `1.2.0-waraba.1`
 
 Upstream changes are never promoted automatically. Fetch them into a separate branch, run the complete test suite and the Waraba contract probe, then approve the update explicitly.
 
