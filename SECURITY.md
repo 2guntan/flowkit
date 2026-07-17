@@ -41,6 +41,11 @@ curl -s http://127.0.0.1:8100/api/waraba/v1/capabilities \
   -H "X-Waraba-Key: $WARABA_LOCAL_API_KEY"
 ```
 
+The capabilities response advertises the exact supported image ratios: `16:9`,
+`4:3`, `1:1`, `3:4` and `9:16`. The generation request transports one of those
+ratios unchanged. FlowKit maps it to the corresponding Google Flow enum; it must
+never reduce an exact ratio to a generic portrait or landscape orientation.
+
 The Waraba adapter must reject the provider if:
 
 - `contract_version` is not `waraba-flowkit/v1`;
@@ -49,7 +54,11 @@ The Waraba adapter must reject the provider if:
 - any required capability is absent;
 - the response contains unknown incompatible semantics.
 
-`POST /api/waraba/v1/images/generate` accepts one governed prompt, one Trial ID, one Flow project ID and `output_count: 1`. It normalizes Flow's response to a stable media UUID and ephemeral HTTPS download URL. Multiple outputs are rejected by the request model.
+`POST /api/waraba/v1/images/generate` accepts one governed prompt, one Trial ID,
+one Flow project ID, one exact `aspect_ratio` and `output_count: 1`. It returns the
+requested ratio and the exact provider enum with the stable media UUID and
+ephemeral HTTPS download URL. Multiple outputs and unsupported ratios are
+rejected by the request model.
 
 ### Extension callback
 

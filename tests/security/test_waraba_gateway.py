@@ -3,6 +3,7 @@
 import tempfile
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from agent.main import app
@@ -62,7 +63,7 @@ def test_authenticated_capabilities_are_stable_and_machine_readable(monkeypatch)
     assert response.status_code == 200
     assert response.json() == {
         "contract_version": "waraba-flowkit/v1",
-        "flowkit_version": "1.2.0-waraba.1",
+        "flowkit_version": "1.3.0-waraba.1",
         "provider": "google-flow-via-flowkit",
         "extension_connected": True,
         "features": {
@@ -76,7 +77,7 @@ def test_authenticated_capabilities_are_stable_and_machine_readable(monkeypatch)
         "limits": {
             "max_outputs_per_generation": 1,
             "max_concurrent_requests": 5,
-            "orientations": ["PORTRAIT", "LANDSCAPE"],
+            "aspect_ratios": ["16:9", "4:3", "1:1", "3:4", "9:16"],
         },
         "image_models": {
             "default_alias": "NANO_BANANA_PRO",
@@ -147,7 +148,7 @@ def test_authenticated_image_generation_returns_one_normalized_asset(monkeypatch
             "trial_id": "TRI-0001-01",
             "project_id": "flow-project-123",
             "prompt": "Create exactly one character portrait.",
-            "orientation": "PORTRAIT",
+            "aspect_ratio": "3:4",
             "output_count": 1,
             "paygate_tier": "PAYGATE_TIER_ONE",
         },
@@ -159,6 +160,8 @@ def test_authenticated_image_generation_returns_one_normalized_asset(monkeypatch
         "trial_id": "TRI-0001-01",
         "provider": "google-flow-via-flowkit",
         "model": "GEM_PIX_2",
+        "requested_aspect_ratio": "3:4",
+        "provider_aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_3_4",
         "media_id": media_id,
         "download_url": f"https://images.example/{media_id}.png",
     }
@@ -166,10 +169,66 @@ def test_authenticated_image_generation_returns_one_normalized_asset(monkeypatch
         {
             "prompt": "Create exactly one character portrait.",
             "project_id": "flow-project-123",
-            "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT",
+            "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_3_4",
             "user_paygate_tier": "PAYGATE_TIER_ONE",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("requested_ratio", "provider_ratio"),
+    [
+        ("16:9", "IMAGE_ASPECT_RATIO_LANDSCAPE"),
+        ("4:3", "IMAGE_ASPECT_RATIO_LANDSCAPE_4_3"),
+        ("1:1", "IMAGE_ASPECT_RATIO_SQUARE"),
+        ("3:4", "IMAGE_ASPECT_RATIO_PORTRAIT_3_4"),
+        ("9:16", "IMAGE_ASPECT_RATIO_PORTRAIT"),
+    ],
+)
+def test_authenticated_image_generation_preserves_each_exact_ratio(
+    monkeypatch,
+    requested_ratio,
+    provider_ratio,
+):
+    import agent.api.waraba as waraba_api
+
+    media_id = "550e8400-e29b-41d4-a716-446655440000"
+
+    class ConnectedClient:
+        connected = True
+
+        async def generate_images(self, **kwargs):
+            assert kwargs["aspect_ratio"] == provider_ratio
+            return {
+                "data": {
+                    "media": [{
+                        "name": media_id,
+                        "image": {"generatedImage": {
+                            "mediaId": media_id,
+                            "fifeUrl": f"https://images.example/{media_id}.png",
+                        }},
+                    }]
+                }
+            }
+
+    monkeypatch.setenv("WARABA_LOCAL_API_KEY", "test-waraba-secret")
+    monkeypatch.setattr(waraba_api, "get_flow_client", lambda: ConnectedClient())
+
+    response = client.post(
+        "/api/waraba/v1/images/generate",
+        headers={"X-Waraba-Key": "test-waraba-secret"},
+        json={
+            "trial_id": "TRI-RATIO-01",
+            "project_id": "flow-project-123",
+            "prompt": "Create one image.",
+            "aspect_ratio": requested_ratio,
+            "output_count": 1,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["requested_aspect_ratio"] == requested_ratio
+    assert response.json()["provider_aspect_ratio"] == provider_ratio
 
 
 def test_authenticated_reference_generation_forwards_one_uuid(monkeypatch):
@@ -213,7 +272,7 @@ def test_authenticated_reference_generation_forwards_one_uuid(monkeypatch):
             "trial_id": "TRI-0002-01",
             "project_id": "flow-project-123",
             "prompt": "Refine the approved direction.",
-            "orientation": "PORTRAIT",
+            "aspect_ratio": "3:4",
             "output_count": 1,
             "paygate_tier": "PAYGATE_TIER_ONE",
             "reference_media_ids": [reference_media_id],

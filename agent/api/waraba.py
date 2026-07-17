@@ -28,11 +28,20 @@ router = APIRouter(
 )
 
 
+IMAGE_ASPECT_RATIOS = {
+    "16:9": "IMAGE_ASPECT_RATIO_LANDSCAPE",
+    "4:3": "IMAGE_ASPECT_RATIO_LANDSCAPE_4_3",
+    "1:1": "IMAGE_ASPECT_RATIO_SQUARE",
+    "3:4": "IMAGE_ASPECT_RATIO_PORTRAIT_3_4",
+    "9:16": "IMAGE_ASPECT_RATIO_PORTRAIT",
+}
+
+
 class WarabaImageGenerationRequest(BaseModel):
     trial_id: str = Field(pattern=r"^TRI-[A-Z0-9][A-Z0-9_-]{2,63}$")
     project_id: str = Field(min_length=1)
     prompt: str = Field(min_length=1, max_length=20_000)
-    orientation: Literal["PORTRAIT", "LANDSCAPE"]
+    aspect_ratio: Literal["16:9", "4:3", "1:1", "3:4", "9:16"]
     output_count: Literal[1] = 1
     paygate_tier: Literal["PAYGATE_TIER_ONE", "PAYGATE_TIER_TWO"] = (
         "PAYGATE_TIER_ONE"
@@ -65,7 +74,7 @@ async def capabilities():
         "limits": {
             "max_outputs_per_generation": 1,
             "max_concurrent_requests": MAX_CONCURRENT_REQUESTS,
-            "orientations": ["PORTRAIT", "LANDSCAPE"],
+            "aspect_ratios": list(IMAGE_ASPECT_RATIOS),
         },
         "image_models": {
             "default_alias": "NANO_BANANA_PRO",
@@ -88,11 +97,7 @@ async def generate_image(body: WarabaImageGenerationRequest):
                 "retryable": True,
             },
         )
-    aspect_ratio = (
-        "IMAGE_ASPECT_RATIO_PORTRAIT"
-        if body.orientation == "PORTRAIT"
-        else "IMAGE_ASPECT_RATIO_LANDSCAPE"
-    )
+    provider_aspect_ratio = IMAGE_ASPECT_RATIOS[body.aspect_ratio]
     for media_id in body.reference_media_ids:
         try:
             UUID(media_id)
@@ -101,7 +106,7 @@ async def generate_image(body: WarabaImageGenerationRequest):
     generation_args = {
         "prompt": body.prompt,
         "project_id": body.project_id,
-        "aspect_ratio": aspect_ratio,
+        "aspect_ratio": provider_aspect_ratio,
         "user_paygate_tier": body.paygate_tier,
     }
     if body.reference_media_ids:
@@ -132,6 +137,8 @@ async def generate_image(body: WarabaImageGenerationRequest):
         "trial_id": body.trial_id,
         "provider": "google-flow-via-flowkit",
         "model": IMAGE_MODELS["NANO_BANANA_PRO"],
+        "requested_aspect_ratio": body.aspect_ratio,
+        "provider_aspect_ratio": provider_aspect_ratio,
         "media_id": media_id,
         "download_url": download_url,
     }
