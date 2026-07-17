@@ -5,6 +5,8 @@ __pycache__/
 *.db-wal
 *.db-journal
 .env
+.env.local
+.env.*.local
 output/
 youtube
 agent/active_project.json

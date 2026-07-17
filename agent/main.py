@@ -6,10 +6,17 @@ import signal
 from contextlib import asynccontextmanager
 
 import websockets
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-from agent.config import API_HOST, API_PORT, WS_HOST, WS_PORT
+from agent.config import (
+    ALLOWED_ORIGINS,
+    API_HOST,
+    API_PORT,
+    FLOWKIT_VERSION,
+    WS_HOST,
+    WS_PORT,
+)
 from agent.db.schema import init_db, close_db
 from agent.api.characters import router as characters_router
 from agent.api.projects import router as projects_router
@@ -23,6 +30,7 @@ from agent.api.materials import router as materials_router
 from agent.api.music import router as music_router
 from agent.api.models import router as models_router
 from agent.api.active_project import router as active_project_router
+from agent.api.waraba import router as waraba_router
 from agent.worker.processor import get_worker_controller
 from agent.services.flow_client import get_flow_client
 from agent.services.event_bus import event_bus
@@ -109,13 +117,13 @@ async def lifespan(app: FastAPI):
     logger.info("Flow Kit stopped")
 
 
-app = FastAPI(title="Flow Kit", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="Flow Kit — Waraba Fork", version=FLOWKIT_VERSION, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=list(ALLOWED_ORIGINS),
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "X-Waraba-Key", "X-Callback-Secret"],
 )
 
 app.include_router(characters_router, prefix="/api")
@@ -130,6 +138,7 @@ app.include_router(materials_router, prefix="/api")
 app.include_router(music_router, prefix="/api")
 app.include_router(models_router)
 app.include_router(active_project_router)
+app.include_router(waraba_router, prefix="/api")
 
 
 import secrets as _secrets
@@ -137,13 +146,21 @@ _CALLBACK_SECRET = _secrets.token_urlsafe(32)
 
 
 @app.post("/api/ext/callback")
-async def ext_callback(request: Request):
+async def ext_callback(
+    request: Request,
+    callback_secret: str | None = Header(default=None, alias="X-Callback-Secret"),
+):
     """HTTP callback for extension to deliver API responses.
 
     Replaces ws.send() for response delivery — immune to WS disconnect.
     Extension POSTs {id, status, data, error} here instead of sending via WS.
     Requires X-Callback-Secret header matching the secret sent to extension on WS connect.
     """
+    if callback_secret is None:
+        raise HTTPException(401, "Missing callback secret")
+    if not _secrets.compare_digest(callback_secret, _CALLBACK_SECRET):
+        raise HTTPException(403, "Invalid callback secret")
+
     data = await request.json()
     client = get_flow_client()
     req_id = data.get("id")
@@ -166,7 +183,7 @@ async def health():
     client = get_flow_client()
     return {
         "status": "ok",
-        "version": "0.2.0",
+        "version": FLOWKIT_VERSION,
         "extension_connected": client.connected,
         "ws": client.ws_stats,
     }
