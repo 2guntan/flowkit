@@ -45,6 +45,9 @@ The capabilities response advertises the exact supported image ratios: `16:9`,
 `4:3`, `1:1`, `3:4` and `9:16`. The generation request transports one of those
 ratios unchanged. FlowKit maps it to the corresponding Google Flow enum; it must
 never reduce an exact ratio to a generic portrait or landscape orientation.
+The current Flow client uses word-based enum suffixes for the intermediate
+ratios: `IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE` and
+`IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR`.
 
 The Waraba adapter must reject the provider if:
 

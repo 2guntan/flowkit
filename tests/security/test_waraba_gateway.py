@@ -63,7 +63,7 @@ def test_authenticated_capabilities_are_stable_and_machine_readable(monkeypatch)
     assert response.status_code == 200
     assert response.json() == {
         "contract_version": "waraba-flowkit/v1",
-        "flowkit_version": "1.3.0-waraba.1",
+        "flowkit_version": "1.3.1-waraba.1",
         "provider": "google-flow-via-flowkit",
         "extension_connected": True,
         "features": {
@@ -161,7 +161,7 @@ def test_authenticated_image_generation_returns_one_normalized_asset(monkeypatch
         "provider": "google-flow-via-flowkit",
         "model": "GEM_PIX_2",
         "requested_aspect_ratio": "3:4",
-        "provider_aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_3_4",
+        "provider_aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR",
         "media_id": media_id,
         "download_url": f"https://images.example/{media_id}.png",
     }
@@ -169,7 +169,7 @@ def test_authenticated_image_generation_returns_one_normalized_asset(monkeypatch
         {
             "prompt": "Create exactly one character portrait.",
             "project_id": "flow-project-123",
-            "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_3_4",
+            "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR",
             "user_paygate_tier": "PAYGATE_TIER_ONE",
         }
     ]
@@ -179,9 +179,9 @@ def test_authenticated_image_generation_returns_one_normalized_asset(monkeypatch
     ("requested_ratio", "provider_ratio"),
     [
         ("16:9", "IMAGE_ASPECT_RATIO_LANDSCAPE"),
-        ("4:3", "IMAGE_ASPECT_RATIO_LANDSCAPE_4_3"),
+        ("4:3", "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE"),
         ("1:1", "IMAGE_ASPECT_RATIO_SQUARE"),
-        ("3:4", "IMAGE_ASPECT_RATIO_PORTRAIT_3_4"),
+        ("3:4", "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR"),
         ("9:16", "IMAGE_ASPECT_RATIO_PORTRAIT"),
     ],
 )

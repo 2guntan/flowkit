@@ -7,7 +7,7 @@ from pathlib import Path
 # ─── Paths ───────────────────────────────────────────────────
 BASE_DIR = Path(os.environ.get("FLOW_AGENT_DIR", Path(__file__).parent.parent))
 DB_PATH = BASE_DIR / "flow_agent.db"
-FLOWKIT_VERSION = "1.3.0-waraba.1"
+FLOWKIT_VERSION = "1.3.1-waraba.1"
 WARABA_CONTRACT_VERSION = "waraba-flowkit/v1"
 
 # ─── API Server ──────────────────────────────────────────────
