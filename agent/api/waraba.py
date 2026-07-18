@@ -1,9 +1,9 @@
 """Stable, authenticated interface exposed to the Waraba runtime."""
 
-import asyncio
 import base64
 import mimetypes
 import os
+import re
 import time
 from pathlib import Path
 from uuid import UUID
@@ -11,11 +11,14 @@ from uuid import UUID
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from agent.config import (
     FLOWKIT_VERSION,
     IMAGE_MODELS,
+    API_HOST,
+    API_PORT,
     MAX_CONCURRENT_REQUESTS,
     VIDEO_POLL_INTERVAL,
     VIDEO_POLL_TIMEOUT,
@@ -24,6 +27,13 @@ from agent.config import (
 )
 from agent.security import require_waraba_key, validate_upload_path
 from agent.services.flow_client import get_flow_client
+from agent.services.video_submission import (
+    VideoSubmissionContractError,
+    capture_video_submission,
+    load_video_submission,
+    resolve_video_submission,
+    video_content_path,
+)
 from agent.worker._parsing import _extract_media_id, _extract_output_url, _is_error
 
 
@@ -82,18 +92,27 @@ class WarabaVideoGenerationRequest(BaseModel):
     authorization: WarabaVideoAuthorization
 
 
+class WarabaVideoRecoveryRequest(BaseModel):
+    pilot_id: str = Field(pattern=r"^VID-[A-Z0-9][A-Z0-9_-]{2,63}$")
+    authorization: WarabaVideoAuthorization
+
+
+def _video_authorization_marker(decision_id: str) -> Path:
+    agent_dir = Path(
+        os.environ.get("FLOW_AGENT_DIR", Path.home() / ".flow-agent")
+    ).expanduser()
+    return agent_dir / "waraba-video-authorizations" / f"{decision_id}.used"
+
+
 def _consume_video_authorization(decision_id: str, pilot_id: str) -> None:
     """Persistently consume a decision before provider submission.
 
     A failed submission remains consumed by design: this endpoint implements the
     approved no-retry contract and must never turn a client retry into new spend.
     """
-    agent_dir = Path(
-        os.environ.get("FLOW_AGENT_DIR", Path.home() / ".flow-agent")
-    ).expanduser()
-    ledger_dir = agent_dir / "waraba-video-authorizations"
+    marker = _video_authorization_marker(decision_id)
+    ledger_dir = marker.parent
     ledger_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    marker = ledger_dir / f"{decision_id}.used"
     try:
         descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError as error:
@@ -104,26 +123,49 @@ def _consume_video_authorization(decision_id: str, pilot_id: str) -> None:
         handle.write(f"pilot_id={pilot_id}\nconsumed_at={int(time.time())}\n")
 
 
-async def _poll_single_video(client, operations: list[dict]) -> dict:
-    """Poll one submitted operation without ever resubmitting generation."""
-    current = operations
-    deadline = time.monotonic() + VIDEO_POLL_TIMEOUT
-    while True:
-        result = await client.check_video_status(current)
-        if _is_error(result):
-            raise HTTPException(502, "Flow video status polling failed")
-        data = result.get("data", result)
-        current = data.get("operations", [])
-        if not isinstance(current, list) or len(current) != 1:
-            raise HTTPException(502, "Flow returned an invalid video operation count")
-        status = current[0].get("status")
-        if status == "MEDIA_GENERATION_STATUS_SUCCESSFUL":
-            return result
-        if status == "MEDIA_GENERATION_STATUS_FAILED":
-            raise HTTPException(502, "Flow video operation failed")
-        if time.monotonic() >= deadline:
-            raise HTTPException(504, "Flow video operation timed out")
-        await asyncio.sleep(VIDEO_POLL_INTERVAL)
+def _assert_consumed_video_authorization(decision_id: str, pilot_id: str) -> None:
+    marker = _video_authorization_marker(decision_id)
+    try:
+        marker_text = marker.read_text(encoding="utf-8")
+    except FileNotFoundError as error:
+        raise HTTPException(
+            409, "video authorization was not consumed; recovery is forbidden"
+        ) from error
+    if f"pilot_id={pilot_id}\n" not in marker_text:
+        raise HTTPException(409, "video authorization belongs to another pilot")
+
+
+def _video_result_payload(
+    *,
+    pilot_id: str,
+    authorization: WarabaVideoAuthorization,
+    model: str,
+    media_id: str,
+    download_url: str,
+    credits_after: int,
+) -> dict:
+    actual_cost = authorization.expected_credits_before - credits_after
+    if actual_cost < 0:
+        raise HTTPException(502, "Flow returned an invalid post-generation credit balance")
+    if actual_cost > authorization.max_cost_credits:
+        raise HTTPException(502, "video generation exceeded the authorized credit ceiling")
+    return {
+        "contract_version": WARABA_CONTRACT_VERSION,
+        "pilot_id": pilot_id,
+        "provider": "google-flow-via-flowkit",
+        "model": model,
+        "requested_aspect_ratio": "16:9",
+        "provider_aspect_ratio": "VIDEO_ASPECT_RATIO_LANDSCAPE",
+        "duration_seconds": 8,
+        "output_count": 1,
+        "media_id": str(media_id),
+        "download_url": download_url,
+        "credits_before": authorization.expected_credits_before,
+        "credits_after": credits_after,
+        "actual_cost_credits": actual_cost,
+        "max_cost_credits": authorization.max_cost_credits,
+        "authorization_id": authorization.decision_id,
+    }
 
 
 @router.get("/capabilities")
@@ -139,6 +181,7 @@ async def capabilities():
             "generate_image": True,
             "generate_image_with_reference": True,
             "generate_video": True,
+            "recover_video_without_generation": True,
             "get_credits": True,
             "queued_character_image": True,
             "upload_image": True,
@@ -325,14 +368,27 @@ async def generate_video(body: WarabaVideoGenerationRequest):
     )
     if _is_error(result):
         raise HTTPException(502, "Flow video generation failed")
-    data = result.get("data", result)
-    operations = data.get("operations", [])
-    if not isinstance(operations, list) or len(operations) != 1:
-        raise HTTPException(502, "Flow returned an invalid video operation count")
-    if operations[0].get("status") != "MEDIA_GENERATION_STATUS_SUCCESSFUL":
-        result = await _poll_single_video(client, operations)
-    media_id = _extract_media_id(result, "GENERATE_VIDEO")
-    download_url = _extract_output_url(result, "GENERATE_VIDEO")
+    try:
+        submission = capture_video_submission(
+            result,
+            decision_id=body.authorization.decision_id,
+            pilot_id=body.pilot_id,
+        )
+        resolved = await resolve_video_submission(
+            client,
+            submission,
+            timeout_seconds=VIDEO_POLL_TIMEOUT,
+            poll_interval_seconds=VIDEO_POLL_INTERVAL,
+        )
+    except TimeoutError as error:
+        raise HTTPException(504, str(error)) from error
+    except VideoSubmissionContractError as error:
+        raise HTTPException(502, str(error)) from error
+    media_id = resolved.media_id
+    download_url = resolved.provider_url or (
+        f"http://{API_HOST}:{API_PORT}/api/waraba/v1/videos/content/"
+        f"{body.authorization.decision_id}"
+    )
     try:
         UUID(str(media_id))
     except ValueError as error:
@@ -345,24 +401,76 @@ async def generate_video(body: WarabaVideoGenerationRequest):
     credits_after = after_data.get("credits")
     if not isinstance(credits_after, int) or credits_after > credits_before:
         raise HTTPException(502, "Flow returned an invalid post-generation credit balance")
-    actual_cost = credits_before - credits_after
-    if actual_cost > body.authorization.max_cost_credits:
-        raise HTTPException(502, "video generation exceeded the authorized credit ceiling")
+    return _video_result_payload(
+        pilot_id=body.pilot_id,
+        authorization=body.authorization,
+        model=model,
+        media_id=str(media_id),
+        download_url=download_url,
+        credits_after=credits_after,
+    )
 
-    return {
-        "contract_version": WARABA_CONTRACT_VERSION,
-        "pilot_id": body.pilot_id,
-        "provider": "google-flow-via-flowkit",
-        "model": model,
-        "requested_aspect_ratio": body.aspect_ratio,
-        "provider_aspect_ratio": "VIDEO_ASPECT_RATIO_LANDSCAPE",
-        "duration_seconds": body.duration_seconds,
-        "output_count": body.output_count,
-        "media_id": str(media_id),
-        "download_url": download_url,
-        "credits_before": credits_before,
-        "credits_after": credits_after,
-        "actual_cost_credits": actual_cost,
-        "max_cost_credits": body.authorization.max_cost_credits,
-        "authorization_id": body.authorization.decision_id,
-    }
+
+@router.post("/videos/recover")
+async def recover_video(body: WarabaVideoRecoveryRequest):
+    """Resume one consumed submission without invoking video generation."""
+    client = get_flow_client()
+    if not client.connected:
+        raise HTTPException(503, "FlowKit extension is not connected")
+    model = VIDEO_MODELS["PAYGATE_TIER_ONE"]["frame_2_video"][
+        "VIDEO_ASPECT_RATIO_LANDSCAPE"
+    ]
+    if model != body.authorization.authorized_model:
+        raise HTTPException(409, "authorized video model no longer matches active model")
+    _assert_consumed_video_authorization(
+        body.authorization.decision_id,
+        body.pilot_id,
+    )
+    try:
+        submission = load_video_submission(
+            decision_id=body.authorization.decision_id,
+            pilot_id=body.pilot_id,
+        )
+        resolved = await resolve_video_submission(
+            client,
+            submission,
+            timeout_seconds=VIDEO_POLL_TIMEOUT,
+            poll_interval_seconds=VIDEO_POLL_INTERVAL,
+        )
+    except TimeoutError as error:
+        raise HTTPException(504, str(error)) from error
+    except VideoSubmissionContractError as error:
+        raise HTTPException(409, str(error)) from error
+    media_id = resolved.media_id
+    try:
+        UUID(str(media_id))
+    except ValueError as error:
+        raise HTTPException(502, "Flow returned no stable video media UUID") from error
+    download_url = resolved.provider_url or (
+        f"http://{API_HOST}:{API_PORT}/api/waraba/v1/videos/content/"
+        f"{body.authorization.decision_id}"
+    )
+    credit_result = await client.get_credits()
+    credit_data = credit_result.get("data", credit_result)
+    credits_after = credit_data.get("credits")
+    if not isinstance(credits_after, int):
+        raise HTTPException(502, "Flow returned an invalid current credit balance")
+    return _video_result_payload(
+        pilot_id=body.pilot_id,
+        authorization=body.authorization,
+        model=model,
+        media_id=str(media_id),
+        download_url=download_url,
+        credits_after=credits_after,
+    )
+
+
+@router.get("/videos/content/{decision_id}")
+async def get_video_content(decision_id: str):
+    """Serve only a locally resolved workflow MP4 through the secured seam."""
+    if not re.fullmatch(r"DEC-[A-Z0-9][A-Z0-9_-]{2,127}", decision_id):
+        raise HTTPException(422, "invalid video authorization ID")
+    path = video_content_path(decision_id)
+    if not path.is_file():
+        raise HTTPException(404, "resolved video content not found")
+    return FileResponse(path, media_type="video/mp4", filename=f"{decision_id}.mp4")

@@ -10,6 +10,9 @@ __pycache__/
 output/
 youtube
 agent/active_project.json
+waraba-video-authorizations/
+waraba-video-submissions/
+waraba-video-content/
 
 # Generated AI tool configs (run: python setup.py)
 .claude/commands/fk:*

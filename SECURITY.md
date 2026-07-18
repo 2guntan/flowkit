@@ -7,7 +7,7 @@ This fork treats FlowKit as a replaceable local generation provider. The Waraba 
 - Upstream: `crisng95/flowkit`
 - Initial upstream commit: `387a4a08cf459494484e46b59fa0f37edd652d00`
 - Waraba interface: `waraba-flowkit/v1`
-- Fork version: `1.4.0-waraba.1`
+- Fork version: `1.4.1-waraba.1`
 
 Upstream changes are never promoted automatically. Fetch them into a separate branch, run the complete test suite and the Waraba contract probe, then approve the update explicitly.
 
@@ -71,6 +71,15 @@ the decision in a persistent local one-time ledger before provider submission,
 submits exactly once, polls the same operation without resubmitting, and records
 the observed post-execution balance. A consumed decision cannot be replayed,
 including when the original submission or download fails.
+
+Flow's legacy `operations` and current `workflows` response schemas pass through
+one shared normalizer. Before polling, the gateway writes a sanitized immutable
+submission receipt below `FLOW_AGENT_DIR/waraba-video-submissions`; raw provider
+payloads are not persisted. `POST /api/waraba/v1/videos/recover` may resume only
+a matching consumed decision and receipt. It resolves or serves that same
+submission and contains no call to the generation method. Workflow MP4 bytes are
+kept below `FLOW_AGENT_DIR/waraba-video-content` and served through an
+authenticated loopback-only download URL.
 
 The one-time ledger lives below `FLOW_AGENT_DIR/waraba-video-authorizations`.
 Keep `FLOW_AGENT_DIR` on local storage, outside Dropbox and GitHub, and preserve
