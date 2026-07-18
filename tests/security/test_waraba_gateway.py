@@ -63,12 +63,14 @@ def test_authenticated_capabilities_are_stable_and_machine_readable(monkeypatch)
     assert response.status_code == 200
     assert response.json() == {
         "contract_version": "waraba-flowkit/v1",
-        "flowkit_version": "1.3.1-waraba.1",
+        "flowkit_version": "1.4.0-waraba.1",
         "provider": "google-flow-via-flowkit",
         "extension_connected": True,
         "features": {
             "generate_image": True,
             "generate_image_with_reference": True,
+            "generate_video": True,
+            "get_credits": True,
             "queued_character_image": True,
             "upload_image": True,
             "get_media": True,
@@ -78,10 +80,21 @@ def test_authenticated_capabilities_are_stable_and_machine_readable(monkeypatch)
             "max_outputs_per_generation": 1,
             "max_concurrent_requests": 5,
             "aspect_ratios": ["16:9", "4:3", "1:1", "3:4", "9:16"],
+            "max_video_outputs_per_generation": 1,
+            "video_aspect_ratios": ["16:9"],
+            "video_durations_seconds": [8],
         },
         "image_models": {
             "default_alias": "NANO_BANANA_PRO",
             "default_provider_id": "GEM_PIX_2",
+        },
+        "video_models": {
+            "PAYGATE_TIER_ONE": {
+                "frame_2_video": {
+                    "16:9": "veo_3_1_i2v_s_fast",
+                    "cost_credits": 20,
+                }
+            }
         },
         "output_urls_are_ephemeral": True,
     }
@@ -314,3 +327,337 @@ def test_authenticated_reference_upload_returns_normalized_uuid(monkeypatch):
     assert response.status_code == 200
     assert response.json()["media_id"] == reference_media_id
     assert response.json()["contract_version"] == "waraba-flowkit/v1"
+
+
+def test_video_generation_requires_explicit_spend_authorization(monkeypatch):
+    import agent.api.waraba as waraba_api
+
+    class ConnectedClient:
+        connected = True
+
+        def __init__(self):
+            self.calls = []
+
+        async def generate_video(self, **kwargs):
+            self.calls.append(kwargs)
+            raise AssertionError("provider must not be called without authorization")
+
+    flow_client = ConnectedClient()
+    monkeypatch.setenv("WARABA_LOCAL_API_KEY", "test-waraba-secret")
+    monkeypatch.setattr(waraba_api, "get_flow_client", lambda: flow_client)
+
+    response = client.post(
+        "/api/waraba/v1/videos/generate",
+        headers={"X-Waraba-Key": "test-waraba-secret"},
+        json={
+            "pilot_id": "VID-SC005-MOTION-PILOT-01",
+            "project_id": "flow-project-123",
+            "prompt": "One governed eight-second motion pilot.",
+            "start_image_media_id": "49c2d810-88cb-467c-b2a6-385c48fd6507",
+            "aspect_ratio": "16:9",
+            "duration_seconds": 8,
+            "output_count": 1,
+            "paygate_tier": "PAYGATE_TIER_ONE",
+        },
+    )
+
+    assert response.status_code == 422
+    assert flow_client.calls == []
+
+
+def test_authorized_video_generation_returns_one_costed_asset(monkeypatch, tmp_path):
+    import agent.api.waraba as waraba_api
+
+    media_id = "550e8400-e29b-41d4-a716-446655440000"
+
+    class ConnectedClient:
+        connected = True
+
+        def __init__(self):
+            self.calls = []
+            self.credit_reads = 0
+
+        async def get_credits(self):
+            self.credit_reads += 1
+            credits = 960 if self.credit_reads == 1 else 940
+            return {
+                "data": {
+                    "credits": credits,
+                    "subscriptionCredits": credits,
+                    "userPaygateTier": "PAYGATE_TIER_ONE",
+                    "serviceTier": "SERVICE_TIER_INTERMEDIATE",
+                }
+            }
+
+        async def generate_video(self, **kwargs):
+            self.calls.append(kwargs)
+            return {
+                "data": {
+                    "operations": [{
+                        "status": "MEDIA_GENERATION_STATUS_SUCCESSFUL",
+                        "operation": {
+                            "name": "operations/video-123",
+                            "metadata": {"video": {
+                                "mediaId": media_id,
+                                "fifeUrl": f"https://video.example/{media_id}.mp4",
+                            }},
+                        },
+                    }]
+                }
+            }
+
+    flow_client = ConnectedClient()
+    monkeypatch.setenv("WARABA_LOCAL_API_KEY", "test-waraba-secret")
+    monkeypatch.setenv("FLOW_AGENT_DIR", str(tmp_path))
+    monkeypatch.setattr(waraba_api, "get_flow_client", lambda: flow_client)
+
+    response = client.post(
+        "/api/waraba/v1/videos/generate",
+        headers={"X-Waraba-Key": "test-waraba-secret"},
+        json={
+            "pilot_id": "VID-SC005-MOTION-PILOT-01",
+            "project_id": "flow-project-123",
+            "prompt": "One governed eight-second motion pilot.",
+            "start_image_media_id": "49c2d810-88cb-467c-b2a6-385c48fd6507",
+            "aspect_ratio": "16:9",
+            "duration_seconds": 8,
+            "output_count": 1,
+            "paygate_tier": "PAYGATE_TIER_ONE",
+            "authorization": {
+                "decision_id": "DEC-SC005-VIDEO-PILOT-01",
+                "decision": "AUTHORIZE_ONE_SC005_MOTION_PILOT_MAX_20_CREDITS_NO_RETRY",
+                "expected_credits_before": 960,
+                "max_cost_credits": 20,
+                "authorized_model": "veo_3_1_i2v_s_fast",
+                "no_retry": True,
+                "upscale": False,
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "contract_version": "waraba-flowkit/v1",
+        "pilot_id": "VID-SC005-MOTION-PILOT-01",
+        "provider": "google-flow-via-flowkit",
+        "model": "veo_3_1_i2v_s_fast",
+        "requested_aspect_ratio": "16:9",
+        "provider_aspect_ratio": "VIDEO_ASPECT_RATIO_LANDSCAPE",
+        "duration_seconds": 8,
+        "output_count": 1,
+        "media_id": media_id,
+        "download_url": f"https://video.example/{media_id}.mp4",
+        "credits_before": 960,
+        "credits_after": 940,
+        "actual_cost_credits": 20,
+        "max_cost_credits": 20,
+        "authorization_id": "DEC-SC005-VIDEO-PILOT-01",
+    }
+    assert flow_client.credit_reads == 2
+    assert flow_client.calls == [{
+        "start_image_media_id": "49c2d810-88cb-467c-b2a6-385c48fd6507",
+        "prompt": "One governed eight-second motion pilot.",
+        "project_id": "flow-project-123",
+        "scene_id": "VID-SC005-MOTION-PILOT-01",
+        "aspect_ratio": "VIDEO_ASPECT_RATIO_LANDSCAPE",
+        "user_paygate_tier": "PAYGATE_TIER_ONE",
+    }]
+
+
+def test_authorized_video_generation_polls_the_single_operation(monkeypatch, tmp_path):
+    import agent.api.waraba as waraba_api
+
+    media_id = "550e8400-e29b-41d4-a716-446655440000"
+    pending_operation = {
+        "status": "MEDIA_GENERATION_STATUS_PENDING",
+        "operation": {"name": "operations/video-123"},
+    }
+
+    class ConnectedClient:
+        connected = True
+
+        def __init__(self):
+            self.credit_reads = 0
+            self.polls = []
+
+        async def get_credits(self):
+            self.credit_reads += 1
+            credits = 960 if self.credit_reads == 1 else 940
+            return {"data": {
+                "credits": credits,
+                "userPaygateTier": "PAYGATE_TIER_ONE",
+                "serviceTier": "SERVICE_TIER_INTERMEDIATE",
+            }}
+
+        async def generate_video(self, **kwargs):
+            return {"data": {"operations": [pending_operation]}}
+
+        async def check_video_status(self, operations):
+            self.polls.append(operations)
+            return {"data": {"operations": [{
+                "status": "MEDIA_GENERATION_STATUS_SUCCESSFUL",
+                "operation": {
+                    "name": "operations/video-123",
+                    "metadata": {"video": {
+                        "mediaId": media_id,
+                        "fifeUrl": f"https://video.example/{media_id}.mp4",
+                    }},
+                },
+            }]}}
+
+    flow_client = ConnectedClient()
+    monkeypatch.setenv("WARABA_LOCAL_API_KEY", "test-waraba-secret")
+    monkeypatch.setenv("FLOW_AGENT_DIR", str(tmp_path))
+    monkeypatch.setattr(waraba_api, "get_flow_client", lambda: flow_client)
+
+    response = client.post(
+        "/api/waraba/v1/videos/generate",
+        headers={"X-Waraba-Key": "test-waraba-secret"},
+        json={
+            "pilot_id": "VID-SC005-MOTION-PILOT-01",
+            "project_id": "flow-project-123",
+            "prompt": "One governed eight-second motion pilot.",
+            "start_image_media_id": "49c2d810-88cb-467c-b2a6-385c48fd6507",
+            "aspect_ratio": "16:9",
+            "duration_seconds": 8,
+            "output_count": 1,
+            "paygate_tier": "PAYGATE_TIER_ONE",
+            "authorization": {
+                "decision_id": "DEC-SC005-VIDEO-PILOT-01",
+                "decision": "AUTHORIZE_ONE_SC005_MOTION_PILOT_MAX_20_CREDITS_NO_RETRY",
+                "expected_credits_before": 960,
+                "max_cost_credits": 20,
+                "authorized_model": "veo_3_1_i2v_s_fast",
+                "no_retry": True,
+                "upscale": False,
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["media_id"] == media_id
+    assert flow_client.polls == [[pending_operation]]
+
+
+def test_video_generation_aborts_when_credit_snapshot_changed(monkeypatch):
+    import agent.api.waraba as waraba_api
+
+    class ConnectedClient:
+        connected = True
+
+        def __init__(self):
+            self.generate_calls = 0
+
+        async def get_credits(self):
+            return {"data": {
+                "credits": 959,
+                "userPaygateTier": "PAYGATE_TIER_ONE",
+                "serviceTier": "SERVICE_TIER_INTERMEDIATE",
+            }}
+
+        async def generate_video(self, **kwargs):
+            self.generate_calls += 1
+            raise AssertionError("changed preflight must block generation")
+
+    flow_client = ConnectedClient()
+    monkeypatch.setenv("WARABA_LOCAL_API_KEY", "test-waraba-secret")
+    monkeypatch.setattr(waraba_api, "get_flow_client", lambda: flow_client)
+
+    response = client.post(
+        "/api/waraba/v1/videos/generate",
+        headers={"X-Waraba-Key": "test-waraba-secret"},
+        json={
+            "pilot_id": "VID-SC005-MOTION-PILOT-01",
+            "project_id": "flow-project-123",
+            "prompt": "One governed eight-second motion pilot.",
+            "start_image_media_id": "49c2d810-88cb-467c-b2a6-385c48fd6507",
+            "aspect_ratio": "16:9",
+            "duration_seconds": 8,
+            "output_count": 1,
+            "paygate_tier": "PAYGATE_TIER_ONE",
+            "authorization": {
+                "decision_id": "DEC-SC005-VIDEO-PILOT-01",
+                "decision": "AUTHORIZE_ONE_SC005_MOTION_PILOT_MAX_20_CREDITS_NO_RETRY",
+                "expected_credits_before": 960,
+                "max_cost_credits": 20,
+                "authorized_model": "veo_3_1_i2v_s_fast",
+                "no_retry": True,
+                "upscale": False,
+            },
+        },
+    )
+
+    assert response.status_code == 409
+    assert flow_client.generate_calls == 0
+
+
+def test_video_authorization_cannot_be_replayed(monkeypatch, tmp_path):
+    import agent.api.waraba as waraba_api
+
+    media_id = "550e8400-e29b-41d4-a716-446655440000"
+
+    class ConnectedClient:
+        connected = True
+
+        def __init__(self):
+            self.generate_calls = 0
+
+        async def get_credits(self):
+            return {"data": {
+                "credits": 960,
+                "userPaygateTier": "PAYGATE_TIER_ONE",
+                "serviceTier": "SERVICE_TIER_INTERMEDIATE",
+            }}
+
+        async def generate_video(self, **kwargs):
+            self.generate_calls += 1
+            return {"data": {"operations": [{
+                "status": "MEDIA_GENERATION_STATUS_SUCCESSFUL",
+                "operation": {
+                    "name": "operations/video-123",
+                    "metadata": {"video": {
+                        "mediaId": media_id,
+                        "fifeUrl": f"https://video.example/{media_id}.mp4",
+                    }},
+                },
+            }]}}
+
+    flow_client = ConnectedClient()
+    monkeypatch.setenv("WARABA_LOCAL_API_KEY", "test-waraba-secret")
+    monkeypatch.setenv("FLOW_AGENT_DIR", str(tmp_path))
+    monkeypatch.setattr(waraba_api, "get_flow_client", lambda: flow_client)
+    request = {
+        "pilot_id": "VID-SC005-MOTION-PILOT-01",
+        "project_id": "flow-project-123",
+        "prompt": "One governed eight-second motion pilot.",
+        "start_image_media_id": "49c2d810-88cb-467c-b2a6-385c48fd6507",
+        "aspect_ratio": "16:9",
+        "duration_seconds": 8,
+        "output_count": 1,
+        "paygate_tier": "PAYGATE_TIER_ONE",
+        "authorization": {
+            "decision_id": "DEC-SC005-VIDEO-PILOT-REPLAY-01",
+            "decision": "AUTHORIZE_ONE_SC005_MOTION_PILOT_MAX_20_CREDITS_NO_RETRY",
+            "expected_credits_before": 960,
+            "max_cost_credits": 20,
+            "authorized_model": "veo_3_1_i2v_s_fast",
+            "no_retry": True,
+            "upscale": False,
+        },
+    }
+
+    first = client.post(
+        "/api/waraba/v1/videos/generate",
+        headers={"X-Waraba-Key": "test-waraba-secret"},
+        json=request,
+    )
+    replay = client.post(
+        "/api/waraba/v1/videos/generate",
+        headers={"X-Waraba-Key": "test-waraba-secret"},
+        json=request,
+    )
+
+    assert first.status_code == 200
+    assert replay.status_code == 409
+    assert replay.json()["detail"] == "video authorization was already consumed"
+    assert flow_client.generate_calls == 1

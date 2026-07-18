@@ -7,7 +7,7 @@ This fork treats FlowKit as a replaceable local generation provider. The Waraba 
 - Upstream: `crisng95/flowkit`
 - Initial upstream commit: `387a4a08cf459494484e46b59fa0f37edd652d00`
 - Waraba interface: `waraba-flowkit/v1`
-- Fork version: `1.2.0-waraba.1`
+- Fork version: `1.4.0-waraba.1`
 
 Upstream changes are never promoted automatically. Fetch them into a separate branch, run the complete test suite and the Waraba contract probe, then approve the update explicitly.
 
@@ -63,6 +63,20 @@ requested ratio and the exact provider enum with the stable media UUID and
 ephemeral HTTPS download URL. Multiple outputs and unsupported ratios are
 rejected by the request model.
 
+`POST /api/waraba/v1/videos/generate` is a separate fail-closed evaluation path.
+It accepts only one 8-second, 16:9, non-upscaled Veo 3.1 Fast operation at a
+20-credit ceiling. The request must carry the exact human decision, model, tier
+and pre-execution credit snapshot. The gateway rechecks the snapshot, consumes
+the decision in a persistent local one-time ledger before provider submission,
+submits exactly once, polls the same operation without resubmitting, and records
+the observed post-execution balance. A consumed decision cannot be replayed,
+including when the original submission or download fails.
+
+The one-time ledger lives below `FLOW_AGENT_DIR/waraba-video-authorizations`.
+Keep `FLOW_AGENT_DIR` on local storage, outside Dropbox and GitHub, and preserve
+it across service restarts. Deleting a marker does not authorize a retry; a new
+human decision is required.
+
 ### Extension callback
 
 The Python agent generates an ephemeral callback secret and sends it to the connected extension over the loopback WebSocket. Every HTTP callback must return that value in `X-Callback-Secret`. Missing and invalid secrets are rejected before the payload is processed.
@@ -87,7 +101,7 @@ python3 -m venv .venv
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider
 ```
 
-Expected baseline: `113 passed`.
+Expected baseline: `126 passed`.
 
 ## Remaining trust assumptions
 
