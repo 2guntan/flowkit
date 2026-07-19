@@ -50,6 +50,7 @@ from agent.worker._parsing import (
     _extract_media_id,
     _extract_output_url,
 )
+from agent.services.video_submission import normalize_video_operations
 
 if TYPE_CHECKING:
     from agent.services.flow_client import FlowClient
@@ -101,41 +102,16 @@ def _extract_operations(result: dict) -> list[dict]:
         {"data": {"workflows": [{"name": "...", "metadata": {"primaryMediaId": "..."}}],
                   "media": [{"name": "...", ...}]}}
     """
-    data = result.get("data", result)
-    ops = data.get("operations", [])
-    if ops:
-        for op in ops:
-            op_name = op.get("operation", {}).get("name")
-            if not op_name:
-                logger.warning("Operation missing name: %s", op)
-        return ops
-
-    # NEW schema: workflows + media → synthesize operation entries
-    workflows = data.get("workflows", [])
-    media_list = data.get("media", [])
-    if not workflows or not media_list:
-        return []
-
-    media_by_id = {m.get("name"): m for m in media_list if m.get("name")}
-    synthesized = []
-    for wf in workflows:
-        wf_name = wf.get("name", "")
-        meta = wf.get("metadata", {})
-        primary_media_id = meta.get("primaryMediaId", "")
-        if not wf_name or not primary_media_id:
-            continue
-        synthesized.append({
-            "operation": {
-                "name": wf_name,
-                "metadata": {"video": {"mediaId": primary_media_id}},
-            },
-            "status": "MEDIA_GENERATION_STATUS_PENDING",
-            "_workflow_mode": True,
-            "_primary_media_id": primary_media_id,
-        })
-    if synthesized:
-        logger.info("Detected workflow-schema response: %d workflow(s) → synthesized", len(synthesized))
-    return synthesized
+    operations = normalize_video_operations(result)
+    for operation in operations:
+        if not operation.get("operation", {}).get("name"):
+            logger.warning("Operation missing name: %s", operation)
+    if operations and operations[0].get("_workflow_mode"):
+        logger.info(
+            "Detected workflow-schema response: %d workflow(s) → synthesized",
+            len(operations),
+        )
+    return operations
 
 
 async def _poll_workflows(

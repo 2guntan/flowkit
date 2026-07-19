@@ -162,6 +162,8 @@ Each project goes through: **story → entities → reference images → scene i
 
 ## Quick Start
 
+> **Waraba fork:** Before starting the agent, follow the authenticated local-provider configuration in [SECURITY.md](SECURITY.md). Keep the active SQLite database outside Dropbox and do not expose the local ports to the network.
+
 ### One-command setup
 
 ```bash

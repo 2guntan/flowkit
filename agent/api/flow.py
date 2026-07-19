@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 from agent.services.flow_client import get_flow_client
+from agent.security import validate_upload_path
 
 router = APIRouter(prefix="/flow", tags=["flow"])
 
@@ -192,16 +193,17 @@ async def edit_image(body: EditImageRequest):
 async def upload_image(body: UploadImageRequest):
     """Upload a local image file to Google Flow and get a media_id."""
     import base64, mimetypes
+    upload_path = validate_upload_path(body.file_path)
     client = get_flow_client()
     if not client.connected:
         raise HTTPException(503, "Extension not connected")
     try:
-        with open(body.file_path, "rb") as f:
+        with upload_path.open("rb") as f:
             image_bytes = f.read()
-    except FileNotFoundError:
-        raise HTTPException(404, f"File not found: {body.file_path}")
+    except OSError as error:
+        raise HTTPException(400, "Unable to read upload file") from error
     b64 = base64.b64encode(image_bytes).decode()
-    mime = mimetypes.guess_type(body.file_path)[0] or "image/png"
+    mime = mimetypes.guess_type(upload_path.name)[0] or "image/png"
     result = await client.upload_image(b64, mime_type=mime, project_id=body.project_id, file_name=body.file_name)
     if result.get("error") or (isinstance(result.get("status"), int) and result["status"] >= 400):
         raise HTTPException(result.get("status", 502), result.get("error", result.get("data")))

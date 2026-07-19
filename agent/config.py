@@ -1,18 +1,42 @@
 """Configuration constants."""
 import json
 import os
+from ipaddress import ip_address
 from pathlib import Path
 
 # ─── Paths ───────────────────────────────────────────────────
 BASE_DIR = Path(os.environ.get("FLOW_AGENT_DIR", Path(__file__).parent.parent))
 DB_PATH = BASE_DIR / "flow_agent.db"
+FLOWKIT_VERSION = "1.4.1-waraba.1"
+WARABA_CONTRACT_VERSION = "waraba-flowkit/v1"
 
 # ─── API Server ──────────────────────────────────────────────
-API_HOST = os.environ.get("API_HOST", "127.0.0.1")
+def _loopback_host(variable: str, default: str) -> str:
+    value = os.environ.get(variable, default).strip()
+    if value.casefold() == "localhost":
+        return value
+    try:
+        is_loopback = ip_address(value).is_loopback
+    except ValueError:
+        is_loopback = False
+    if not is_loopback:
+        raise RuntimeError(f"{variable} must be a loopback address, got {value!r}")
+    return value
+
+
+API_HOST = _loopback_host("API_HOST", "127.0.0.1")
 API_PORT = int(os.environ.get("API_PORT", "8100"))
+ALLOWED_ORIGINS = tuple(
+    origin.strip()
+    for origin in os.environ.get(
+        "FLOWKIT_ALLOWED_ORIGINS",
+        "http://127.0.0.1:8100,http://localhost:5173",
+    ).split(",")
+    if origin.strip()
+)
 
 # ─── WebSocket Server (extension connects here) ─────────────
-WS_HOST = os.environ.get("WS_HOST", "127.0.0.1")
+WS_HOST = _loopback_host("WS_HOST", "127.0.0.1")
 WS_PORT = int(os.environ.get("WS_PORT", "9222"))
 
 # ─── Google Flow API ────────────────────────────────────────
